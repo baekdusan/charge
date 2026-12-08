@@ -25,4 +25,13 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .sound]
     }
+
+    /// 설정 리마인더를 눌러 들어오면 페어링 화면을 바로 연다
+    @MainActor
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        guard response.notification.request.identifier == SetupReminder.identifier else { return }
+        SetupReminder.pendingOpen = true
+        NotificationCenter.default.post(name: SetupReminder.openSetup, object: nil)
+    }
 }

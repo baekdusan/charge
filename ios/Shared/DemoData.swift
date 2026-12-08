@@ -27,6 +27,13 @@ enum DemoData {
         func at(_ seconds: TimeInterval) -> String { iso.string(from: now.addingTimeInterval(seconds)) }
         let args = arguments
 
+        // -charge-demo-unpaired: 로그인만 하고 컴퓨터를 아직 연결하지 않은 계정(기기·데이터 전무).
+        // 대시보드가 0달러 카드 대신 설정 안내를 그리는지 확인한다.
+        if args.contains("-charge-demo-unpaired") {
+            return UsagePayload(generatedAt: nil, daily: [], live: nil, liveBlocks: [],
+                                providers: [], devices: [], quotaBlocks: [])
+        }
+
         // 화면 확인용 픽스처, 데모 모드의 이 프로세스에만 적용된다(인자가 없으면 기본 데모 데이터 그대로다).
         // -charge-demo-quota-protection: Claude 주간 한도 100%, 어제와 오늘을 모두 덮는 차단 구간, 그 이틀의
         // Claude 사용량 0. Claude 탭의 스트릭에 "오늘 스트릭 보호됨"과 보호일 칸이 그려진다.

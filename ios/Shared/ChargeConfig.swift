@@ -71,6 +71,12 @@ enum ChargeConfig {
     /// App Group에 저장해 위젯도 같은 샘플 데이터를 보여준다. 전환은 setDemoMode로.
     static var demoMode: Bool { demoOverride ?? defaults.bool(forKey: "demoMode") }
 
+    /// 샘플 데이터 화면에 "설정 마무리" 배너를 띄울지. 런치 인자로 켠 데모(스크린샷·UI 테스트)에는
+    /// 띄우지 않는다, App Store 스크린샷에 배너가 찍히면 안 된다(`-charge-demo-banner`로만 확인).
+    static var showsDemoBanner: Bool {
+        demoMode && (demoOverride == nil || CommandLine.arguments.contains("-charge-demo-banner"))
+    }
+
     /// UI 테스트 전용: 데모 조회에 인위적 지연(초)을 넣어 느린 네트워크에서의
     /// 새로고침 인디케이터 동작을 관찰·검증할 수 있게 한다 (`-charge-demo-latency 3`)
     static let demoLatency: Double? = {

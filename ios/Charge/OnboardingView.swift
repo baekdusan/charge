@@ -3,8 +3,18 @@ import AuthenticationServices
 
 /// 첫 실행 셋업: Apple 로그인 → 페어링 코드 → `npx charge-connect <코드>` 한 줄.
 struct OnboardingView: View {
-    @State private var signedIn = ChargeAuth.session != nil
-    @State private var pairingCode: String?
+    /// UI 테스트·화면 확인 전용(`-charge-pairing-preview`): 로그인·네트워크 없이 페어링 단계를 그린다
+    private static let preview = CommandLine.arguments.contains("-charge-pairing-preview")
+    /// 서버의 코드 수명은 10분, 그 전에 새 코드로 갈아끼운다
+    private static let codeLifetime: TimeInterval = 9 * 60
+
+    @State private var signedIn = ChargeAuth.session != nil || OnboardingView.preview
+    @State private var pairingCode: String? = OnboardingView.preview ? "DEMO2345" : nil
+    /// 화면의 코드를 발급받은 시각. 앱을 띄워둔 채 자리를 떴다 돌아오면 화면에는 만료된 코드가
+    /// 그대로 남는다, 그걸 컴퓨터에 치면 실패하고 사용자는 이유를 알 수 없다.
+    @State private var codeIssuedAt: Date?
+    @State private var reminderDate = SetupReminder.scheduledDate
+    @State private var reminderDenied = false
     @State private var issuingCode = false
     @State private var codeError: String?
     @State private var testing = false
@@ -48,7 +58,7 @@ struct OnboardingView: View {
         .preferredColorScheme(.dark)
         .tint(ChargeTheme.accent)
         .task(id: signedIn) {
-            guard signedIn else { return }
+            guard signedIn, !Self.preview else { return }
             // 기존 기기만으로 통과하는 모드에선 baseline이 쓰이지 않는다 — 조회 한 번을 아낀다
             if requiresNewDevice { await captureBaseline() }
             // 성공 폴링은 3초, 실패(네트워크·인증)가 이어지면 30초까지 백오프 —
@@ -63,6 +73,10 @@ struct OnboardingView: View {
                 }
                 if await checkAccountData(showProgress: false, showFailure: false) {
                     return
+                }
+                // 백그라운드에 있던 동안 이 루프도 멈춘다, 돌아오면 첫 바퀴에서 만료 코드를 갈아끼운다
+                if let issued = codeIssuedAt, Date().timeIntervalSince(issued) > Self.codeLifetime {
+                    await issueCode()
                 }
                 delaySeconds = lastCheckFailed ? min(delaySeconds * 2, 30) : 3
                 do {
@@ -207,6 +221,7 @@ struct OnboardingView: View {
                         .foregroundStyle(.orange)
                 }
             }
+            laterCard
             Button("Sign out") {
                 ChargeAuth.signOut()
                 signedIn = false
@@ -220,12 +235,94 @@ struct OnboardingView: View {
         }
     }
 
+    // MARK: 나중에 끝내기
+
+    /// 컴퓨터 앞이 아닌 사용자를 위한 출구. 이 카드가 없으면 로그인한 사용자는 끝없이 도는
+    /// "연결 대기" 화면에 갇히고, 앱을 닫은 뒤 돌아올 계기가 없다.
+    private var laterCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Not at your computer?")
+                .font(.headline)
+            Text("Pairing takes about a minute once you're back at your desk. We can nudge you then.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let reminderDate {
+                HStack {
+                    Label {
+                        Text("Reminder set for \(reminderDate.formatted(.dateTime.weekday(.abbreviated).hour().minute()))")
+                    } icon: {
+                        Image(systemName: "bell.badge.fill")
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(ChargeTheme.accent)
+                    .accessibilityIdentifier("reminderSet")
+                    Spacer()
+                    Button("Cancel reminder") {
+                        SetupReminder.cancel()
+                        self.reminderDate = nil
+                    }
+                    .font(.caption.bold())
+                }
+            } else {
+                Menu {
+                    ForEach(SetupReminder.availableOptions(now: Date())) { option in
+                        Button(Self.label(for: option)) {
+                            Task {
+                                let date = await SetupReminder.schedule(option)
+                                reminderDate = date
+                                reminderDenied = date == nil
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Remind me later", systemImage: "bell")
+                        .font(.subheadline.bold())
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("remindMeLater")
+                if reminderDenied {
+                    Text("Turn on notifications for Charge in Settings to get a reminder.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+            // 첫 실행 온보딩에서만: 기다리는 동안 앱이 어떤 모습인지 둘러본다.
+            // (설정의 "다른 컴퓨터 페어링"은 이미 실제 데이터가 있는 계정이다)
+            if !requiresNewDevice {
+                Button {
+                    ChargeConfig.setDemoMode(true)
+                    onConnected()
+                } label: {
+                    Text("Preview with sample data")
+                        .font(.subheadline.bold())
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("previewSampleData")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(ChargeTheme.card, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private static func label(for option: SetupReminder.Option) -> String {
+        switch option {
+        case .inAnHour: return String(localized: "In 1 hour")
+        case .thisEvening: return String(localized: "This evening")
+        case .tomorrowMorning: return String(localized: "Tomorrow morning")
+        }
+    }
+
     private func issueCode() async {
-        guard !issuingCode else { return }
+        guard !issuingCode, !Self.preview else { return }
         issuingCode = true
         codeError = nil
         defer { issuingCode = false }
         pairingCode = try? await ChargeAuth.createPairingCode()
+        codeIssuedAt = pairingCode == nil ? nil : Date()
         if pairingCode == nil {
             if ChargeAuth.session == nil {
                 // refresh 영구 실패로 세션이 지워짐 — 로그인 화면으로 복귀
@@ -280,6 +377,9 @@ struct OnboardingView: View {
                 : !devices.isEmpty
             if connected {
                 message = nil
+                // 연결됐으니 "설정을 마무리하세요" 알림은 더 필요 없다
+                SetupReminder.cancel()
+                reminderDate = nil
                 onConnected()
                 return true
             }

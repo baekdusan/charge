@@ -37,6 +37,13 @@ final class RefreshTests: XCTestCase {
 /// 잠금화면 위젯 실촬영 준비 (마케팅용, 임시) — SpringBoard를 XCUITest로 조작해
 /// 잠금화면 사용자화 → Charge 위젯 추가까지 자동화한다. 단계별 스크린샷·UI 덤프를
 /// SCREENSHOT_DIR에 남겨 다음 단계를 탐색한다.
+///
+/// 회귀 테스트가 아니라 촬영 도구다. 단계마다 앞 단계가 남긴 SpringBoard 상태(편집 모드, 열린
+/// 갤러리)에 기대는데 XCTest는 메서드를 이름순으로 돌리므로, 전체 테스트에 섞이면 순서가 어긋나
+/// 실패하고 시뮬레이터의 잠금화면과 저장된 데모 모드까지 바꿔놓는다. 그래서 명시적으로 켰을 때만,
+/// 단계 순서대로 하나씩 돌린다:
+///   TEST_RUNNER_CHARGE_LOCK_SHOTS=1 xcodebuild test ... \
+///     -only-testing:ChargeUITests/LockWidgetTests/<단계 메서드>
 final class LockWidgetTests: XCTestCase {
     private var shotDir: URL {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] ?? "/tmp/charge-shots",
@@ -44,6 +51,8 @@ final class LockWidgetTests: XCTestCase {
     }
 
     override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CHARGE_LOCK_SHOTS"] == "1",
+                          "잠금화면 촬영 도구, CHARGE_LOCK_SHOTS=1일 때만 실행한다")
         try FileManager.default.createDirectory(at: shotDir, withIntermediateDirectories: true)
     }
 

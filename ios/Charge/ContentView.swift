@@ -15,6 +15,8 @@ struct ContentView: View {
     @State private var segment = "all"
     @State private var showSettings = false
     @State private var showOnboarding = false
+    /// 첫 조회가 성공했는지 — 그 전에는 "연결된 컴퓨터 없음"을 단정하지 않는다
+    @State private var hasLoaded = false
     @State private var hidden: Set<String> = []
     /// 현재 providers/devices 페이로드를 조회하기 시작한 시점의 세션 세대
     @State private var payloadEpoch = ChargeAuth.sessionEpoch
@@ -75,6 +77,7 @@ struct ContentView: View {
                     showOnboarding = true
                 }
                 await load(reloadWidgets: true)
+                await openSetupFromReminderIfNeeded()
                 while !Task.isCancelled {
                     do {
                         try await Task.sleep(nanoseconds: 60_000_000_000)
@@ -105,6 +108,9 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .tint(ChargeTheme.accent)
+        .onReceive(NotificationCenter.default.publisher(for: SetupReminder.openSetup)) { _ in
+            Task { await openSetupFromReminderIfNeeded() }
+        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active where wasBackgrounded:
@@ -123,9 +129,111 @@ struct ContentView: View {
         }
     }
 
-    private var content: some View {
+    /// 로그인은 했지만 연결된 컴퓨터도 데이터도 없는 계정. 0달러 카드와 빈 차트를 보여주면
+    /// 고장 난 앱처럼 보이고 다음에 할 일도 알 수 없다, 설정 안내 하나만 보여준다.
+    private var needsSetup: Bool {
+        hasLoaded && devices.isEmpty && providers.isEmpty && daily.isEmpty
+    }
+
+    @ViewBuilder private var content: some View {
+        if needsSetup {
+            VStack(spacing: 16) {
+                setupCard
+                if let error {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding()
+        } else {
+            dashboard
+        }
+    }
+
+    private var setupCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Image(systemName: "desktopcomputer.and.arrow.down")
+                .font(.system(size: 34))
+                .foregroundStyle(ChargeTheme.accent)
+            Text("Connect your computer")
+                .font(.title3.bold())
+            Text("Charge reads your AI usage from your computer. Run one command there and your limits show up here.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                showOnboarding = true
+            } label: {
+                Text("Set up now")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("setupNow")
+            Button {
+                ChargeConfig.setDemoMode(true)
+                Task { await load(reloadWidgets: true) }
+            } label: {
+                Text("Preview with sample data")
+                    .font(.subheadline.bold())
+                    .frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+        }
+        .cardStyle()
+    }
+
+    /// 샘플 데이터를 보는 중임을 알리고 실제 설정으로 돌아가는 길을 항상 열어둔다
+    private var demoBanner: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("You're viewing sample data")
+                    .font(.caption.weight(.semibold))
+                Text("Connect your computer to see your own usage.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button("Finish setup") { finishSetupFromDemo() }
+                .font(.caption.bold())
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .accessibilityIdentifier("finishSetup")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ChargeTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func finishSetupFromDemo() {
+        ChargeConfig.setDemoMode(false)
+        clearPayload()
+        hasLoaded = false
+        showOnboarding = true
+    }
+
+    /// 설정 리마인더 알림을 눌러 들어온 경우: 샘플 데이터를 보던 중이면 끄고,
+    /// 아직 연결된 컴퓨터가 없을 때만 페어링 화면을 연다(이미 연결했다면 대시보드 그대로).
+    private func openSetupFromReminderIfNeeded() async {
+        guard SetupReminder.pendingOpen else { return }
+        SetupReminder.pendingOpen = false
+        if ChargeConfig.showsDemoBanner {
+            ChargeConfig.setDemoMode(false)
+            clearPayload()
+            hasLoaded = false
+        }
+        await load(reloadWidgets: true)
+        if devices.isEmpty { showOnboarding = true }
+    }
+
+    private var dashboard: some View {
         let duplicates = duplicateProviderIds
         return VStack(spacing: 16) {
+            if ChargeConfig.showsDemoBanner {
+                demoBanner
+            }
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 VStack(spacing: 12) {
                     connectionStatus(at: context.date)
@@ -214,6 +322,8 @@ struct ContentView: View {
         devices = []
         quotaBlocks = []
         generatedAt = nil
+        // 비운 뒤에는 "연결된 컴퓨터 없음"도 모르는 상태다, 다음 성공 조회가 다시 정한다
+        hasLoaded = false
     }
 
     /// 같은 프로바이더가 계정별 카드로 2개 이상인 id 집합 — 카드마다 전체를 재스캔하지 않게 한 번만 계산
@@ -892,6 +1002,7 @@ struct ContentView: View {
             devices = payload.devices ?? []
             quotaBlocks = payload.quotaBlocks ?? []
             payloadEpoch = epoch
+            hasLoaded = true
             ChargeConfig.rememberProviders(providers)
             // 숨긴 프로바이더는 알림도 받지 않는다 — 예약 시점의 공유 저장소 설정으로 거른다.
             // (데모 모드 처리는 reschedule 내부에서 — 예약 대신 기존 알림까지 정리한다)
