@@ -1369,7 +1369,6 @@ function antigravityUsageToProvider(groups) {
   return {
     id: "antigravity",
     name: PROVIDER_NAMES.antigravity,
-    plan: null,
     session: session && { ...session, label: "Gemini 5-hour" },
     weekly: weekly && { ...weekly, label: "Gemini weekly" },
     extras: extras.length ? extras : null,
@@ -1392,7 +1391,31 @@ function findAntigravityCLI() {
   });
 }
 
-async function antigravityProvider({ cli = findAntigravityCLI(), run = runAsync } = {}) {
+async function readAntigravityPlan(cli, account, run) {
+  if (!cli || !account) return null;
+  try {
+    const raw = await run(cli, [
+      "usage", "--provider", "antigravity", "--source", "oauth", "--format", "json",
+    ], 12_000);
+    const entry = parseCodexBarJSON(raw)?.find((item) =>
+      !item?.error && item?.source === "oauth" &&
+      textValue(item?.provider, item?.id)?.toLowerCase() === "antigravity");
+    const usage = entry?.usage ?? entry;
+    const identity = usage?.identity ?? entry?.identity;
+    const email = textValue(identity?.accountEmail, identity?.email, usage?.accountEmail, entry?.accountEmail);
+    if (accountHash(email) !== account) return null;
+    return usefulPlan(usage?.plan, identity?.plan, usage?.subscription, identity?.subscription,
+      usage?.loginMethod, identity?.loginMethod);
+  } catch {
+    return null;
+  }
+}
+
+async function antigravityProvider({
+  cli = findAntigravityCLI(),
+  planCLI = findCodexBarCLI(),
+  run = runAsync,
+} = {}) {
   if (!cli) return { provider: null, status: null };
   const readAccount = async () => {
     try {
@@ -1406,7 +1429,11 @@ async function antigravityProvider({ cli = findAntigravityCLI(), run = runAsync 
 
   try {
     const account = await readAccount();
-    const result = JSON.parse(await run(cli, ["usage", "--json"], 30_000));
+    const [usageJSON, plan] = await Promise.all([
+      run(cli, ["usage", "--json"], 30_000),
+      readAntigravityPlan(planCLI, account, run),
+    ]);
+    const result = JSON.parse(usageJSON);
     const groups = result?.command?.data?.groups;
     if (result?.status !== "SUCCESS" || result.command?.name !== "usage" || !Array.isArray(groups)) {
       return { provider: null, status: "error" };
@@ -1415,7 +1442,7 @@ async function antigravityProvider({ cli = findAntigravityCLI(), run = runAsync 
     // The usage response has no identity. Check both sides of the fetch so a
     // concurrent sign-in cannot publish one account's quota under another.
     if (!provider || await readAccount() !== account) return { provider: null, status: "stale" };
-    return { provider: { ...provider, account }, status: "ok" };
+    return { provider: { ...provider, account, plan }, status: "ok" };
   } catch {
     console.error("Antigravity 사용량 수집 실패: agy usage --json");
     return { provider: null, status: "error" };
@@ -1519,11 +1546,15 @@ function parseCodexBarJSON(raw) {
   }
 }
 
-async function collectCodexBarProviders() {
-  if (process.env.CHARGE_DISABLE_CODEXBAR === "1") return { providers: [], complete: false, statuses: {} };
+function findCodexBarCLI() {
+  if (process.env.CHARGE_DISABLE_CODEXBAR === "1") return null;
   // 따옴표로 감싼 경로(Windows에서 흔한 습관)는 벗겨서 execFile에 그대로 넘긴다
-  const cli = process.env.CHARGE_CODEXBAR_CLI?.replace(/^"(.*)"$/s, "$1")
+  return process.env.CHARGE_CODEXBAR_CLI?.replace(/^"(.*)"$/s, "$1")
     ?? (!WIN && fs.existsSync(DEFAULT_CODEXBAR_CLI) ? DEFAULT_CODEXBAR_CLI : null);
+}
+
+async function collectCodexBarProviders() {
+  const cli = findCodexBarCLI();
   if (!cli) return { providers: [], complete: false, statuses: {} };
 
   let raw = "";

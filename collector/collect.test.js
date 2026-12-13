@@ -134,6 +134,7 @@ test("Antigravity uses structured agy quota data and drops unobserved buckets", 
   };
   const collect = () => C.antigravityProvider({
     cli: "test-agy",
+    planCLI: null,
     run: async (file, args) => {
       assert.equal(file, "test-agy");
       if (args[0] === "login") return "Signed out";
@@ -175,6 +176,7 @@ test("Antigravity reuses the legacy account hash across devices and skips accoun
   };
   const collect = (accounts) => C.antigravityProvider({
     cli: "test-agy",
+    planCLI: null,
     run: async (_file, args) => {
       if (args[0] === "login") {
         assert.deepEqual(args, ["login", "--status"]);
@@ -191,6 +193,54 @@ test("Antigravity reuses the legacy account hash across devices and skips accoun
   assert.equal(second.account, first.account);
   assert.notEqual((await collect(["other@example.com", "other@example.com"])).provider.account, first.account);
   assert.deepEqual(await collect([email, "other@example.com"]), { provider: null, status: "stale" });
+});
+
+test("Antigravity takes only the plan from matching CodexBar OAuth metadata", async () => {
+  const email = "agy@example.com";
+  const usage = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: { groups: [{ buckets: [
+        { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.4, reset_time: futureReset },
+      ] }] },
+    },
+  };
+  const collect = (metadata) => C.antigravityProvider({
+    cli: "test-agy",
+    planCLI: "test-codexbar",
+    run: async (file, args) => {
+      if (file === "test-codexbar") {
+        assert.deepEqual(args, ["usage", "--provider", "antigravity", "--source", "oauth", "--format", "json"]);
+        if (metadata instanceof Error) throw metadata;
+        return JSON.stringify([metadata]);
+      }
+      return args[0] === "login" ? `Signed in as ${email} (Google OAuth).\n` : JSON.stringify(usage);
+    },
+  });
+  const metadata = {
+    provider: "antigravity",
+    source: "oauth",
+    usage: { identity: { accountEmail: email, loginMethod: "Google AI Pro" }, primary: { usedPercent: 99 } },
+  };
+  const { provider, status } = await collect(metadata);
+  assert.equal(status, "ok");
+  assert.equal(provider.plan, "Google AI Pro");
+  assert.equal(provider.collector_source, "agy");
+  assert.equal(provider.weekly.percent, 60);
+  assert.equal(provider.session, null);
+  assert.equal(provider.account, C.accountHash(email));
+  assert.equal(JSON.stringify(provider).includes(email), false);
+
+  metadata.usage.identity.accountEmail = "other@example.com";
+  const mismatch = await collect(metadata);
+  assert.equal(mismatch.status, "ok");
+  assert.equal(mismatch.provider.plan, null);
+  assert.equal(mismatch.provider.account, provider.account);
+  const unavailable = await collect(new Error("metadata unavailable"));
+  assert.equal(unavailable.status, "ok");
+  assert.equal(unavailable.provider.plan, null);
+  assert.equal(unavailable.provider.weekly.percent, 60);
 });
 
 test("Antigravity ignores CodexBar results and retains a healthy native cache on failure", () => {

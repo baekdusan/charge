@@ -1431,6 +1431,54 @@ begin
     'a release row the collector accepts was rejected';
 end $$;
 
+-- A newer Antigravity quota upload may lack the optional plan for a shared account.
+do $$
+declare
+  v_user constant uuid := '10000000-0000-4000-8000-000000000044';
+  v_account constant text := '123456789abc';
+  v_other_account constant text := 'abcdef123456';
+  v_with_plan text;
+  v_without_plan text;
+  v_quota jsonb := jsonb_build_object(
+    'id', 'antigravity', 'name', 'Antigravity', 'account', v_account, 'collector_source', 'agy',
+    'weekly', jsonb_build_object('percent', 35, 'resets_at', now() + interval '1 day')
+  );
+begin
+  insert into auth.users (id) values (v_user);
+  insert into charge_pairing_codes (code, user_id, expires_at)
+  values ('TESTP041', v_user, now() + interval '10 minutes'),
+         ('TESTP042', v_user, now() + interval '10 minutes');
+  v_with_plan := charge_claim_pairing_code('TESTP041', 'Plan source', '20000000-0000-4000-8000-000000000044');
+  v_without_plan := charge_claim_pairing_code('TESTP042', 'Quota source', '20000000-0000-4000-8000-000000000045');
+
+  perform charge_upload(v_with_plan, '[]'::jsonb, null, jsonb_build_array(
+    v_quota || jsonb_build_object('plan', 'Google AI Pro', 'collected_at', now() - interval '2 minutes')
+  ), '{"antigravity":"ok"}'::jsonb);
+  perform charge_upload(v_without_plan, '[]'::jsonb, null, jsonb_build_array(
+    v_quota || jsonb_build_object('collected_at', now(),
+      'weekly', jsonb_build_object('percent', 41, 'resets_at', now() + interval '1 day')),
+    v_quota || jsonb_build_object('account', v_other_account, 'collected_at', now())
+  ), '{"antigravity":"ok"}'::jsonb);
+  assert exists (
+    select 1 from charge_providers where user_id = v_user and id = 'antigravity'
+      and account = v_account and plan = 'Google AI Pro' and weekly->>'percent' = '41'
+  ), 'a newer quota without a plan hid the recent plan of the same Antigravity account';
+  assert exists (
+    select 1 from charge_providers where user_id = v_user and id = 'antigravity'
+      and account = v_other_account and plan is null
+  ), 'Antigravity plan leaked across account keys';
+
+  update charge_provider_observations set collected_at = now() - interval '21 minutes'
+  where user_id = v_user and provider_id = 'antigravity' and payload->>'plan' is not null;
+  perform charge_upload(v_without_plan, '[]'::jsonb, null, jsonb_build_array(
+    v_quota || jsonb_build_object('collected_at', now())
+  ), '{"antigravity":"ok"}'::jsonb);
+  assert exists (
+    select 1 from charge_providers where user_id = v_user and id = 'antigravity'
+      and account = v_account and plan is null
+  ), 'an expired plan remained on the Antigravity card';
+end $$;
+
 -- MARK: 관측 정리 (14일 넘게 보고되지 않은 관측, 같은 기기의 unknown:* 이행)
 do $$
 declare

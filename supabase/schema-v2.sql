@@ -1096,7 +1096,20 @@ begin
   order by p->>'id', coalesce(p->>'account', ''), charge_stamp(p->>'collected_at') desc nulls last
   on conflict (user_id, id, account) do update set
     name = excluded.name,
-    plan = excluded.plan,
+    -- A device with agy alone can report newer quotas before another device
+    -- refreshes the OAuth plan. Keep only a recent plan for this exact account.
+    plan = coalesce(excluded.plan, case
+      when cp.id = 'antigravity' and cp.account ~ '^[0-9a-f]{12}$' then (
+        select o.payload->>'plan'
+        from charge_provider_observations o
+        where o.user_id = cp.user_id and o.provider_id = cp.id and o.account = cp.account
+          and o.payload->>'collector_source' = 'agy'
+          and nullif(o.payload->>'plan', '') is not null
+          and o.collected_at >= now() - interval '20 minutes'
+        order by o.collected_at desc, o.device_id
+        limit 1
+      )
+    end),
     status = excluded.status,
     -- device_id는 보존하지 않고 언제나 실제 마지막 기록자로 갱신한다. 이 값은 구버전 앱을 위한
     -- canonical 출처 표시이며, FK는 SET NULL이라 마지막 기록 기기를 지워도 공유 카드는 유지된다.
