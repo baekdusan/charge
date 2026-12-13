@@ -40,6 +40,26 @@ final class DemoFixtureUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(Self.paceLine).firstMatch.waitForExistence(timeout: 10))
     }
 
+    func testAntigravityShowsQuotasWithoutUsageHistoryCards() {
+        let app = launch(["-charge-demo-antigravity"])
+        let tabs = app.segmentedControls
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 10))
+        let antigravityTab = tabs.buttons["Antigravity"]
+        XCTAssertTrue(antigravityTab.waitForExistence(timeout: 10))
+        antigravityTab.tap()
+
+        XCTAssertTrue(app.staticTexts["Gemini weekly"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Gemini 5-hour"].exists)
+        XCTAssertFalse(app.staticTexts["Today"].exists)
+        XCTAssertFalse(app.staticTexts["Streak"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Cost, last")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Today by model"].exists)
+
+        tabs.buttons["Claude"].tap()
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Streak"].exists)
+    }
+
     func testStaleClaudeShowsUnknownFableGauge() {
         let app = launch(["-charge-demo-stale-claude"])
         XCTAssertTrue(app.staticTexts["No recent data"].waitForExistence(timeout: 10))

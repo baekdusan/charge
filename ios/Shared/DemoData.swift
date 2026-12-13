@@ -154,6 +154,23 @@ enum DemoData {
                                            collectorVersion: "0.2.0"))
         }
 
+        var providers = args.contains("-charge-demo-no-claude-card") ? [codex, gemini] : [claude, codex, gemini]
+        if args.contains("-charge-demo-antigravity") {
+            providers.append(Provider(
+                id: "antigravity",
+                name: "Antigravity",
+                plan: nil,
+                session: RateWindow(percent: 0, resetsAt: at(4 * 3600), windowMinutes: 300, label: "Gemini 5-hour"),
+                weekly: RateWindow(percent: 60.48, resetsAt: at(1.4 * 86400), windowMinutes: 10_080, label: "Gemini weekly"),
+                extras: nil,
+                status: nil,
+                account: nil,
+                deviceLabel: device.shortLabel,
+                collectedAt: at(-90)
+            ))
+            devices[0].collectStatus?["antigravity"] = "ok"
+        }
+
         return UsagePayload(
             generatedAt: at(-90),
             daily: dailyHistory(now: now, claudeBlockedDays: quotaProtection ? 2 : 0),
@@ -166,7 +183,7 @@ enum DemoData {
                     collectedAt: at(-90)
                 )]
             } ?? [],
-            providers: args.contains("-charge-demo-no-claude-card") ? [codex, gemini] : [claude, codex, gemini],
+            providers: providers,
             devices: devices,
             quotaBlocks: quotaBlocks
         )

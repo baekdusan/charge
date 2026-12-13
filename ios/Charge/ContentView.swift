@@ -40,6 +40,13 @@ struct ContentView: View {
         daily.suffix(7).reduce(0) { $0 + $1.cost(for: pid) }
     }
 
+    private var hasUsageHistory: Bool {
+        guard let pid else { return !daily.isEmpty }
+        return daily.contains { day in
+            day.models.contains { providerId(forModel: $0.modelName) == pid }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -230,6 +237,7 @@ struct ContentView: View {
 
     private var dashboard: some View {
         let duplicates = duplicateProviderIds
+        let showsUsageHistory = hasUsageHistory
         return VStack(spacing: 16) {
             if ChargeConfig.showsDemoBanner {
                 demoBanner
@@ -249,7 +257,9 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
             }
-            todayCard
+            if showsUsageHistory {
+                todayCard
+            }
             ForEach(visibleProviders.filter { pid == nil || $0.id == pid }, id: \.uid) {
                 providerCard($0, duplicates: duplicates)
             }
@@ -258,10 +268,13 @@ struct ContentView: View {
                     liveCard(item.block, deviceLabel: displayLiveBlocks.count > 1 ? item.deviceLabel : nil)
                 }
             }
-            streakCard
-            chartCard
-            if let today, !today.mergedModels.isEmpty {
-                modelCard(today)
+            if showsUsageHistory {
+                streakCard
+                chartCard
+            }
+            let models = today?.mergedModels.filter { pid == nil || providerId(forModel: $0.modelName) == pid } ?? []
+            if !models.isEmpty {
+                modelCard(models)
             }
             if let error {
                 Text(error)
@@ -936,12 +949,12 @@ struct ContentView: View {
         .cardStyle()
     }
 
-    private func modelCard(_ day: DailyUsage) -> some View {
+    private func modelCard(_ models: [ModelBreakdown]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Today by model")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ForEach(day.mergedModels.filter { pid == nil || providerId(forModel: $0.modelName) == pid }.prefix(5)) { m in
+            ForEach(models.prefix(5)) { m in
                 HStack {
                     Text(m.modelName)
                         .font(.footnote)
