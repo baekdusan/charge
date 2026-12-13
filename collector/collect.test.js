@@ -95,9 +95,9 @@ test("T04c normalizeRateWindow: 빈 수치는 0%가 아니라 창 없음, 후보
   assert.equal(C.normalizeRateWindow({ ...base, usedPercent: 0, percent: 77 }, "primary").percent, 0);
   assert.equal(C.normalizeRateWindow({ ...base, usedPercent: "12.5" }, "primary").percent, 12.5);
 
-  // 실제로 antigravity 창을 만드는 경로(CodexBar 브리지)까지 같은 규칙이 적용된다
+  // CodexBar 브리지에도 같은 규칙이 적용된다.
   const holes = C.codexBarEntryToProvider({
-    provider: "antigravity",
+    provider: "gemini",
     usage: {
       primary: { usedPercent: "", resetsAt: futureReset, windowMinutes: 300 },
       secondary: { usedPercent: false, resetsAt: futureReset, windowMinutes: 10_080 },
@@ -106,10 +106,108 @@ test("T04c normalizeRateWindow: 빈 수치는 0%가 아니라 창 없음, 후보
   });
   assert.equal(holes, null); // 빈 수치뿐이면 창이 하나도 없는 엔트리 = 업로드 대상 아님
   const real = C.codexBarEntryToProvider({
-    provider: "antigravity",
+    provider: "gemini",
     usage: { primary: { usedPercent: "", percent: 0, resetsAt: futureReset, windowMinutes: 300 } },
   });
   assert.equal(real.session.percent, 0);
+});
+
+test("Antigravity uses structured agy quota data and drops unobserved buckets", async () => {
+  const result = {
+    status: "SUCCESS",
+    response: "Gemini Models\tWeekly Limit Remaining\t40%\n",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          { buckets: [
+            { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.395, reset_time: futureReset },
+            { id: "gemini-5h", window: "5h", remaining_fraction: 1, reset_time: futureReset },
+          ] },
+          { buckets: [
+            { id: "3p-weekly", window: "weekly", remaining_fraction: 1 },
+            { id: "3p-5h", window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+          ] },
+        ],
+      },
+    },
+  };
+  const collect = () => C.antigravityProvider({
+    cli: "test-agy",
+    run: async (file, args) => {
+      assert.equal(file, "test-agy");
+      if (args[0] === "login") return "Signed out";
+      assert.deepEqual(args, ["usage", "--json"]);
+      return JSON.stringify(result);
+    },
+  });
+  const { provider, status } = await collect();
+  assert.equal(status, "ok");
+  assert.equal(provider.id, "antigravity");
+  assert.equal(provider.collector_source, "agy");
+  assert.equal(provider.account, null);
+  assert.equal(provider.weekly.percent, 60.5);
+  assert.equal(provider.weekly.label, "Gemini weekly");
+  assert.equal(provider.session.percent, 0);
+  assert.equal(provider.session.window_minutes, 300);
+  assert.equal(provider.extras, null);
+
+  delete result.command.data.groups[0].buckets[0].remaining_fraction;
+  assert.equal((await collect()).provider.weekly, null);
+  result.command.data.groups[1].buckets[1].reset_time = futureReset;
+  assert.equal((await collect()).provider.extras[0].name, "Claude/GPT 5-hour");
+
+  result.command.data.groups = [];
+  assert.deepEqual(await collect(), { provider: null, status: "stale" });
+  result.status = "ERROR";
+  assert.deepEqual(await collect(), { provider: null, status: "error" });
+});
+
+test("Antigravity reuses the legacy account hash across devices and skips account switches", async () => {
+  const result = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: { groups: [{ buckets: [
+        { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.4, reset_time: futureReset },
+      ] }] },
+    },
+  };
+  const collect = (accounts) => C.antigravityProvider({
+    cli: "test-agy",
+    run: async (_file, args) => {
+      if (args[0] === "login") {
+        assert.deepEqual(args, ["login", "--status"]);
+        return `Signed in as ${accounts.shift()} (Google OAuth).\n`;
+      }
+      return JSON.stringify(result);
+    },
+  });
+  const email = "agy@example.com";
+  const sameLogin = () => collect([email, email]);
+  const first = C.namespaceUnknownAccounts([(await sameLogin()).provider], "first-device")[0];
+  const second = C.namespaceUnknownAccounts([(await sameLogin()).provider], "second-device")[0];
+  assert.equal(first.account, C.accountHash(email));
+  assert.equal(second.account, first.account);
+  assert.notEqual((await collect(["other@example.com", "other@example.com"])).provider.account, first.account);
+  assert.deepEqual(await collect([email, "other@example.com"]), { provider: null, status: "stale" });
+});
+
+test("Antigravity ignores CodexBar results and retains a healthy native cache on failure", () => {
+  const window = { percent: 40, resets_at: futureReset, window_minutes: 10_080 };
+  assert.equal(C.codexBarEntryToProvider({ id: "Antigravity", usage: { primary: window } }), null);
+  const cached = { id: "antigravity", weekly: window, collector_source: "codexbar" };
+  assert.deepEqual(C.mergeCachedProviders({ providers: [], cached: [cached] }).providers, []);
+  const nativeCache = { ...cached, collector_source: "agy", collected_at: new Date().toISOString() };
+  const merged = C.mergeCachedProviders({
+    providers: [],
+    cached: [nativeCache],
+    codexBarComplete: true,
+    statuses: { antigravity: "error" },
+  });
+  assert.equal(merged.providers[0].weekly.percent, 40);
+  assert.equal(merged.providers[0].collected_at, nativeCache.collected_at);
+  assert.equal(merged.statuses.antigravity, "error");
 });
 
 test("T04b percentValue: 빈 값은 null, 진짜 0%는 0 (Number()의 0 함정)", () => {
