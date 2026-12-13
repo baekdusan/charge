@@ -1369,9 +1369,7 @@ function antigravityUsageToProvider(groups) {
   return {
     id: "antigravity",
     name: PROVIDER_NAMES.antigravity,
-    // The usage command has no tier or stable account ID. Use the existing device-scoped key.
     plan: null,
-    account: null,
     session: session && { ...session, label: "Gemini 5-hour" },
     weekly: weekly && { ...weekly, label: "Gemini weekly" },
     extras: extras.length ? extras : null,
@@ -1396,14 +1394,28 @@ function findAntigravityCLI() {
 
 async function antigravityProvider({ cli = findAntigravityCLI(), run = runAsync } = {}) {
   if (!cli) return { provider: null, status: null };
+  const readAccount = async () => {
+    try {
+      const status = await run(cli, ["login", "--status"], 5_000);
+      const email = status.match(/^Signed in as ([^\s@]+@[^\s@]+) \(Google OAuth\)\.\s*$/m)?.[1];
+      return accountHash(email);
+    } catch {
+      return null;
+    }
+  };
+
   try {
+    const account = await readAccount();
     const result = JSON.parse(await run(cli, ["usage", "--json"], 30_000));
     const groups = result?.command?.data?.groups;
     if (result?.status !== "SUCCESS" || result.command?.name !== "usage" || !Array.isArray(groups)) {
       return { provider: null, status: "error" };
     }
     const provider = antigravityUsageToProvider(groups);
-    return { provider, status: provider ? "ok" : "stale" };
+    // The usage response has no identity. Check both sides of the fetch so a
+    // concurrent sign-in cannot publish one account's quota under another.
+    if (!provider || await readAccount() !== account) return { provider: null, status: "stale" };
+    return { provider: { ...provider, account }, status: "ok" };
   } catch {
     console.error("Antigravity 사용량 수집 실패: agy usage --json");
     return { provider: null, status: "error" };

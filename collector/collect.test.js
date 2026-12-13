@@ -136,6 +136,7 @@ test("Antigravity uses structured agy quota data and drops unobserved buckets", 
     cli: "test-agy",
     run: async (file, args) => {
       assert.equal(file, "test-agy");
+      if (args[0] === "login") return "Signed out";
       assert.deepEqual(args, ["usage", "--json"]);
       return JSON.stringify(result);
     },
@@ -160,6 +161,36 @@ test("Antigravity uses structured agy quota data and drops unobserved buckets", 
   assert.deepEqual(await collect(), { provider: null, status: "stale" });
   result.status = "ERROR";
   assert.deepEqual(await collect(), { provider: null, status: "error" });
+});
+
+test("Antigravity reuses the legacy account hash across devices and skips account switches", async () => {
+  const result = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: { groups: [{ buckets: [
+        { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.4, reset_time: futureReset },
+      ] }] },
+    },
+  };
+  const collect = (accounts) => C.antigravityProvider({
+    cli: "test-agy",
+    run: async (_file, args) => {
+      if (args[0] === "login") {
+        assert.deepEqual(args, ["login", "--status"]);
+        return `Signed in as ${accounts.shift()} (Google OAuth).\n`;
+      }
+      return JSON.stringify(result);
+    },
+  });
+  const email = "agy@example.com";
+  const sameLogin = () => collect([email, email]);
+  const first = C.namespaceUnknownAccounts([(await sameLogin()).provider], "first-device")[0];
+  const second = C.namespaceUnknownAccounts([(await sameLogin()).provider], "second-device")[0];
+  assert.equal(first.account, C.accountHash(email));
+  assert.equal(second.account, first.account);
+  assert.notEqual((await collect(["other@example.com", "other@example.com"])).provider.account, first.account);
+  assert.deepEqual(await collect([email, "other@example.com"]), { provider: null, status: "stale" });
 });
 
 test("Antigravity ignores CodexBar results and retains a healthy native cache on failure", () => {
