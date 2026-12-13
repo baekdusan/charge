@@ -94,16 +94,9 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("⚡ Welcome to Charge")
                 .font(.title2.bold())
-            Text("See your AI coding usage on your iPhone. Sign in, run one command on your computer, done.")
+            Text("See your AI coding usage on your iPhone.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            SignInWithAppleButton(.signIn) { req in
-                req.requestedScopes = [.email]
-            } onCompletion: { result in
-                handleAppleResult(result)
-            }
-            .signInWithAppleButtonStyle(.white)
-            .frame(height: 48)
             Button {
                 // setDemoMode가 캐시 정리·위젯 리로드까지 함께 처리한다
                 ChargeConfig.setDemoMode(true)
@@ -111,12 +104,19 @@ struct OnboardingView: View {
             } label: {
                 Text("Browse the demo")
                     .font(.subheadline.bold())
-                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .frame(maxWidth: .infinity, minHeight: 38)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
             Text("Sample data only — sign in anytime to see your real usage.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
+            SignInWithAppleButton(.signIn) { req in
+                req.requestedScopes = [.email]
+            } onCompletion: { result in
+                handleAppleResult(result)
+            }
+            .signInWithAppleButtonStyle(.white)
+            .frame(height: 48)
             if let message {
                 Text(message)
                     .font(.caption)
