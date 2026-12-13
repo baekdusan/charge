@@ -53,7 +53,7 @@ You're deep in a Claude Code session and the questions creep in: *How much of my
 
 ## ✨ Features
 
-- **🔋 Per-provider rate-limit gauges**: Claude and Codex out of the box, plus Gemini, Cursor, Copilot, OpenRouter and more via the macOS [CodexBar](https://github.com/steipete/CodexBar) bridge. Reset countdowns and window-elapsed markers included.
+- **🔋 Per-provider rate-limit gauges**: Claude, Codex and Antigravity, plus Gemini CLI, Cursor, Copilot, OpenRouter and more via the macOS [CodexBar](https://github.com/steipete/CodexBar) bridge. Reset countdowns and window-elapsed markers included.
 - **⚡ Burn-rate prediction** warns *before* you hit a wall: “at this pace, you'll run out in ~4h.”
 - **💸 Cost dashboard**: today / 7-day / 30-day spend and tokens, a daily chart, and a per-model cost ranking.
 - **🏷️ Plan badges & account separation**: auto-detects your plan (Ultra, Max, Education, ...) and splits usage into per-account cards when machines use different logins.
@@ -78,7 +78,7 @@ You're deep in a Claude Code session and the questions creep in: *How much of my
 
 The only requirement is [Node.js](https://nodejs.org) 18+ (macOS, Windows, or Linux). Claude credentials are read automatically: from the Keychain on macOS, `~/.claude/.credentials.json` on Windows/Linux. Optionally `npm i -g ccusage` for faster collection.
 
-On macOS, if [CodexBar](https://github.com/steipete/CodexBar) is installed, Charge automatically picks up whatever extra providers you've enabled there (Claude and Codex keep using Charge's native path, so nothing is double-counted). On Windows, native Claude/Codex collection is supported today; other providers need per-service auth adapters (see the [roadmap](#-roadmap)).
+Charge collects Antigravity quota directly from a signed-in `agy` CLI. The collector finds it on `PATH` or in `~/.local/bin` on macOS and Linux. On macOS, [CodexBar](https://github.com/steipete/CodexBar) can supply additional providers such as Copilot and Cursor.
 
 <details>
 <summary><b>Want it in the background with no console window? (Windows)</b></summary>
@@ -96,6 +96,7 @@ flowchart LR
         cc["ccusage → daily cost & tokens"]
         claude["Claude OAuth API → session / weekly %"]
         codex["~/.codex → Codex limits & plan"]
+        agy["agy usage --json → Antigravity quota"]
         bar["CodexBar CLI → 20+ providers (macOS)"]
     end
     desk -->|"device token, charge_upload()"| db[("☁️ Supabase<br/>Postgres + Auth<br/>RLS isolation per user")]
@@ -110,6 +111,7 @@ The app can only read the signed-in user's own rows, and the collector can only 
 |---|:---:|:---:|---|
 | **Claude** (Claude Code) | ✅ | ✅ | OAuth usage API + `ccusage` |
 | **Codex** (ChatGPT) | ✅ | ✅ | live API + `~/.codex` snapshot |
+| **Antigravity** | ✅ | With `agy` installed | `agy usage --json` (quota) |
 | **Gemini, Copilot, Cursor, OpenRouter, +15 more** | ✅ | ⏳ | [CodexBar](https://github.com/steipete/CodexBar) bridge |
 
 ## 🔒 Privacy & security

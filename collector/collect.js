@@ -127,6 +127,7 @@ const EXTRA_PATH = WIN
       .join("")
   : ":/opt/homebrew/bin:/usr/local/bin";
 const DEFAULT_CODEXBAR_CLI = "/Applications/CodexBar.app/Contents/Helpers/CodexBarCLI";
+const NATIVE_PROVIDER_IDS = new Set(["claude", "codex", "antigravity"]);
 
 // ccusage는 정확한 버전으로 고정한다 — @latest로 5분마다 무인 실행하면 ccusage npm
 // 계정/배포가 탈취됐을 때 별도 조작 없이 악성 코드가 모든 사용자 PC에서 돌게 된다.
@@ -1336,12 +1337,85 @@ function extraWindowValues(value) {
   return Object.entries(value).map(([name, window]) => ({ name, ...(window ?? {}) }));
 }
 
+function antigravityUsageToProvider(groups) {
+  const quotas = new Map();
+  for (const group of groups) {
+    if (!Array.isArray(group?.buckets)) continue;
+    for (const bucket of group.buckets) {
+      const remaining = bucket?.remaining_fraction;
+      const resetsAt = normalizeResetAt(bucket?.reset_time);
+      // A full bucket without a reset time doesn't establish an active quota window.
+      if (!Number.isFinite(remaining) || remaining < 0 || remaining > 1 || !resetsAt) continue;
+      const window = normalizeRateWindow({
+        usedPercent: (1 - remaining) * 100,
+        resetsAt,
+        windowMinutes: bucket.window === "weekly" ? 10_080 : bucket.window === "5h" ? 300 : null,
+      }, "limit");
+      if (window) quotas.set(bucket.id, window);
+    }
+  }
+
+  const session = quotas.get("gemini-5h") ?? null;
+  const weekly = quotas.get("gemini-weekly") ?? null;
+  const extras = [
+    ["3p-5h", "Claude/GPT 5-hour"],
+    ["3p-weekly", "Claude/GPT weekly"],
+  ].flatMap(([id, name]) => {
+    const window = quotas.get(id);
+    return window ? [{ name, window: { ...window, label: name } }] : [];
+  });
+  if (!session && !weekly && !extras.length) return null;
+
+  return {
+    id: "antigravity",
+    name: PROVIDER_NAMES.antigravity,
+    // The usage command has no tier or stable account ID. Use the existing device-scoped key.
+    plan: null,
+    account: null,
+    session: session && { ...session, label: "Gemini 5-hour" },
+    weekly: weekly && { ...weekly, label: "Gemini weekly" },
+    extras: extras.length ? extras : null,
+    status: null,
+    collector_source: "agy",
+    collected_at: new Date().toISOString(),
+  };
+}
+
+function findAntigravityCLI() {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir));
+  if (!WIN && HOME) dirs.push(path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin");
+  return dirs.map((dir) => path.join(dir, WIN ? "agy.exe" : "agy")).find((file) => {
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function antigravityProvider({ cli = findAntigravityCLI(), run = runAsync } = {}) {
+  if (!cli) return { provider: null, status: null };
+  try {
+    const result = JSON.parse(await run(cli, ["usage", "--json"], 30_000));
+    const groups = result?.command?.data?.groups;
+    if (result?.status !== "SUCCESS" || result.command?.name !== "usage" || !Array.isArray(groups)) {
+      return { provider: null, status: "error" };
+    }
+    const provider = antigravityUsageToProvider(groups);
+    return { provider, status: provider ? "ok" : "stale" };
+  } catch {
+    console.error("Antigravity 사용량 수집 실패: agy usage --json");
+    return { provider: null, status: "error" };
+  }
+}
+
 // CodexBar 공통 JSON을 Charge의 두 기본 창 + 추가 창 구조로 변환한다.
 // 원본 identity는 절대 반환하지 않고 계정 식별값의 짧은 해시만 보낸다.
 function codexBarEntryToProvider(entry) {
   if (!entry || entry.error || typeof entry !== "object") return null;
   const id = textValue(entry.provider, entry.id)?.toLowerCase();
-  if (!id || id === "claude" || id === "codex") return null;
+  if (!id || NATIVE_PROVIDER_IDS.has(id)) return null;
 
   const usage = entry.usage && typeof entry.usage === "object" ? entry.usage : entry;
   const identity = usage.identity && typeof usage.identity === "object"
@@ -1460,15 +1534,17 @@ async function collectCodexBarProviders() {
     console.error("CodexBar 프로바이더 수집 실패: JSON 출력을 해석할 수 없습니다.");
     return { providers: [], complete: false, statuses: {} };
   }
-  const bridgeEntries = entries.filter((entry) => !["claude", "codex"].includes(entry?.provider));
+  const bridgeEntries = entries.filter((entry) => {
+    const id = textValue(entry?.provider, entry?.id)?.toLowerCase();
+    return !NATIVE_PROVIDER_IDS.has(id);
+  });
   const providers = [];
   const statuses = {};
   for (const entry of bridgeEntries) {
     if (entry?.error) {
       console.error(`CodexBar ${entry.provider ?? "프로바이더"} 수집 실패: ${entry.error.message ?? "알 수 없는 오류"}`);
-      // claude/codex 상태는 자체 수집기가 판정한다 — entry.id로 새어 들어와도 덮지 않는다
       const id = textValue(entry.provider, entry.id)?.toLowerCase();
-      if (id && id !== "claude" && id !== "codex") statuses[id] = "error";
+      if (id) statuses[id] = "error";
       continue;
     }
     const provider = codexBarEntryToProvider(entry);
@@ -1477,34 +1553,6 @@ async function collectCodexBarProviders() {
     statuses[provider.id] = "ok";
   }
 
-  // CodexBar's automatic source can select Antigravity OAuth even when that
-  // source returns identity but no quota windows. Antigravity's CLI source may
-  // still have the usable limits, so retry that provider explicitly before
-  // leaving an older server snapshot as the only visible data.
-  const sawAntigravity = bridgeEntries.some(
-    (entry) => textValue(entry?.provider, entry?.id)?.toLowerCase() === "antigravity",
-  );
-  if (sawAntigravity && !providers.some((provider) => provider.id === "antigravity")) {
-    try {
-      const fallbackRaw = await runAsync(cli, [
-        "usage", "--provider", "antigravity", "--source", "cli", "--format", "json",
-      ], 90_000);
-      const fallbackEntries = parseCodexBarJSON(fallbackRaw);
-      const fallback = fallbackEntries
-        ?.find((entry) => textValue(entry?.provider, entry?.id)?.toLowerCase() === "antigravity");
-      const provider = codexBarEntryToProvider(fallback);
-      if (provider) {
-        providers.push(provider);
-        statuses.antigravity = "ok";
-      } else if (fallback?.error) {
-        console.error(`CodexBar Antigravity CLI 폴백 실패: ${fallback.error.message ?? "알 수 없는 오류"}`);
-        statuses.antigravity ??= "error";
-      }
-    } catch (e) {
-      console.error(`CodexBar Antigravity CLI 폴백 실패: ${e.message ?? e}`);
-      statuses.antigravity ??= "error";
-    }
-  }
   const complete = commandSucceeded && !bridgeEntries.some((entry) => entry?.error);
   return { providers, complete, statuses };
 }
@@ -1523,7 +1571,7 @@ async function statusOf(url) {
 
 // mode는 페어링 설정 (없으면 Claude 조회 임대를 잡지 않는다)
 async function collectProviders(mode = null) {
-  const [claude, codex, claudeStatus, codexStatus, codexBar] = await Promise.all([
+  const [claude, codex, antigravity, claudeStatus, codexStatus, codexBar] = await Promise.all([
     claudeProvider({
       readAccountUuid: () => readClaudeAccountUuid(),
       claimLease: mode ? (account) => claimPollLease(mode, "claude", account) : null,
@@ -1531,6 +1579,7 @@ async function collectProviders(mode = null) {
       accountFile: CLAUDE_ACCOUNT_FILE,
     }),
     codexProvider(),
+    antigravityProvider(),
     statusOf("https://status.anthropic.com/api/v2/status.json"),
     statusOf("https://status.openai.com/api/v2/status.json"),
     collectCodexBarProviders(),
@@ -1541,8 +1590,9 @@ async function collectProviders(mode = null) {
   const statuses = { ...codexBar.statuses };
   if (claude.status) statuses.claude = claude.status;
   if (codex.status) statuses.codex = codex.status;
+  if (antigravity.status) statuses.antigravity = antigravity.status;
   return {
-    providers: [claude.provider, codex.provider, ...codexBar.providers].filter(Boolean),
+    providers: [claude.provider, codex.provider, antigravity.provider, ...codexBar.providers].filter(Boolean),
     codexBarComplete: codexBar.complete,
     statuses,
     // 최소 간격으로 요청을 미룬 프로바이더: 지난 결과를 싣되 연속 실패는 늘리지 않는다 (D13)
@@ -1579,6 +1629,7 @@ function mergeCachedProviders({ providers, cached = [], codexBarComplete = false
   const nextStatuses = statuses ? { ...statuses } : statuses;
   for (const prev of cached) {
     if (merged.some((p) => p.id === prev.id)) continue;
+    if (prev.collector_source === "codexbar" && NATIVE_PROVIDER_IDS.has(prev.id)) continue;
     // CodexBar가 정상 완료된 경우, 거기서 더 이상 반환하지 않는 항목은 사용자가 끈 것으로 본다.
     if (codexBarComplete && prev.collector_source === "codexbar") continue;
     const sanitized = sanitizeCachedProvider(prev);
@@ -1942,6 +1993,7 @@ module.exports = {
   acquireClaudeRequestLock,
   advanceCollectionHealth,
   accountHash,
+  antigravityProvider,
   blockingRateLimitGate,
   claimPollLease,
   claudeCredentialLocation,
